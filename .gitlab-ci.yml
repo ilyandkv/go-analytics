@@ -1,0 +1,48 @@
+stages:
+  - test
+  - build
+  - deploy
+  - clear
+
+variables:
+  COMPOSE_PROJECT_NAME: go-analytics
+  DOCKER_HOST: tcp://host.docker.internal:2375
+
+default:
+  image: docker:29.3.0-cli
+  tags:
+    - local
+
+test:
+  stage: test
+  image: golang:1.26.1-alpine3.23
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+  script:
+    - go test -race -count=1 ./...
+
+build:
+  stage: build
+  needs: ["test"]
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+  script:
+    - docker compose build analytics-api analytics-consumer
+
+deploy:
+  stage: deploy
+  needs: ["build"]
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+  script:
+    - docker compose down --remove-orphans || true
+    - docker compose up -d --build
+
+clear:
+  stage: clear
+  needs: ["deploy"]
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+      when: always
+  script:
+    - docker image prune -f || true

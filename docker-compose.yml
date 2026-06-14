@@ -1,0 +1,173 @@
+name: go-analytics
+
+services:
+  # 1. Слой приёма данных (Ingestion API)
+  analytics-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: analytics-api
+    ports:
+      - "8080:8080"  # HTTP API
+    command: ./analytics-api
+    environment:
+      PORT: "8080"
+      KAFKA_BROKERS: kafka:9092
+      KAFKA_TOPIC: analytics_events
+      LOG_LEVEL: info
+      LOG_FORMAT: json
+      SHUTDOWN_TIMEOUT: 10s
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://tempo:4318
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    depends_on:
+      kafka:
+        condition: service_healthy
+      tempo:
+        condition: service_started
+
+  # 2. Слой обработки и записи (Consumer Batcher)
+  analytics-consumer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: analytics-consumer
+    command: ./analytics-consumer
+    ports:
+      - "9091:9091"  # Prometheus metrics + pprof (не публичный)
+    environment:
+      # Kafka
+      KAFKA_BROKERS: kafka:9092
+      KAFKA_TOPIC: analytics_events
+      KAFKA_GROUP_ID: analytics_workers
+      # ClickHouse (host + port, backward-compat format)
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_PORT: "9000"
+      CLICKHOUSE_DATABASE: analytics
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_PASSWORD: default
+      # Батчинг: 5000 событий или 5 секунд — что наступит раньше
+      BATCH_SIZE: "5000"
+      BATCH_TIMEOUT: 5s
+      # Наблюдаемость
+      METRICS_PORT: "9091"
+      LOG_LEVEL: info
+      LOG_FORMAT: json
+      SHUTDOWN_TIMEOUT: 30s
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://tempo:4318
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:9091/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    depends_on:
+      kafka:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+      tempo:
+        condition: service_started
+
+  kafka:
+    image: confluentinc/cp-kafka:8.1.3
+    container_name: kafka
+    ports:
+      - "9094:9094"
+    environment:
+      CLUSTER_ID: 'MkU3OEVBNTcwNTJENDM2Qk'
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: 'broker,controller'
+
+      # Карта протоколов
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: 'CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT'
+
+      # Адрес Kafka в локальной Docker-сети
+      KAFKA_ADVERTISED_LISTENERS: 'INTERNAL://kafka:9092,EXTERNAL://localhost:9094'
+
+      # Какие порты слушать внутри самого контейнера
+      KAFKA_LISTENERS: 'INTERNAL://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093,EXTERNAL://0.0.0.0:9094'
+
+      # Настройки KRaft-контроллера
+      KAFKA_INTER_BROKER_LISTENER_NAME: 'INTERNAL'
+      KAFKA_CONTROLLER_LISTENER_NAMES: 'CONTROLLER'
+      KAFKA_CONTROLLER_QUORUM_VOTERS: '1@127.0.0.1:9093'
+
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+    healthcheck:
+      test: ["CMD", "bash", "-c", "echo > /dev/tcp/127.0.0.1/9092"]
+      interval: 5s
+      timeout: 2s
+      retries: 5
+      start_period: 15s
+
+  # 4. Аналитическое хранилище ClickHouse
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.5.1
+    container_name: clickhouse-server
+    ports:
+      - "8123:8123" # HTTP интерфейс (для дашбордов и UI-клиентов типа DBeaver)
+      - "9000:9000" # Native Go клиентский порт (из кода пойдем сюда)
+    environment:
+      - CLICKHOUSE_USER=default
+      - CLICKHOUSE_PASSWORD=default
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8123/ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: kafka-ui
+    ports:
+      - "8085:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+
+  # Distributed tracing backend.
+  # Receives spans from analytics-api and analytics-consumer via OTLP HTTP (:4318).
+  # UI available at http://localhost:3200 — search traces by trace_id or service name.
+  tempo:
+    image: grafana/tempo:latest
+    container_name: tempo
+    command: ["-config.file=/etc/tempo.yaml"]
+    ports:
+      - "3200:3200"   # Tempo HTTP UI + query API
+      - "4318:4318"   # OTLP HTTP receiver (ingest port for our services)
+    volumes:
+      - ./deploy/tempo.yaml:/etc/tempo.yaml:ro
+      - tempo_data:/var/tempo
+
+  # Grafana for visualising metrics (Prometheus) and traces (Tempo) in one place.
+  # Login: admin / admin  →  http://localhost:3000
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    ports:
+      - "3000:3000"
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+    volumes:
+      - ./deploy/grafana/datasources.yaml:/etc/grafana/provisioning/datasources/datasources.yaml:ro
+      - grafana_data:/var/lib/grafana
+    depends_on:
+      - tempo
+
+volumes:
+  clickhouse_data:
+    driver: local
+  tempo_data:
+    driver: local
+  grafana_data:
+    driver: local

@@ -1,0 +1,27 @@
+syntax = "proto3";
+
+package analytics;
+
+option go_package = "./internal/delivery/http/dto;dto";
+
+message EventRequest {
+  int64 timestamp = 1;
+  string project_id = 2;
+  string event_type = 3;
+  string user_id = 4;
+  string session_id = 5;
+  string platform = 6;
+  map<string, string> properties = 7;
+}
+
+message EnrichedEvent {
+  int64 timestamp = 1;
+  string project_id = 2;
+  string event_type = 3;
+  string user_id = 4;
+  string session_id = 5;
+  string platform = 6;
+  map<string, string> properties = 7;
+  string event_id = 8;
+  int64 received_at = 9;
+}

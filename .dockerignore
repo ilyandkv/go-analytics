@@ -1,0 +1,28 @@
+# Git
+.git
+.gitignore
+.gitlab-ci.yml
+
+# Docker
+Dockerfile
+docker-compose.yml
+.dockerignore
+
+# Секреты
+.env
+
+# Go
+*.exe
+*.log
+bin/
+analytics-api
+analytics-consumer
+coverage.out
+coverage.html
+
+# Custom local directories
+_my/
+
+# Документация
+README.md
+Makefile
